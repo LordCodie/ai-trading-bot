@@ -1,0 +1,19 @@
+{
+  "name": "Python Inference Setup",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  
+  // This automatically runs pip install on your requirements.txt file when the container builds
+  "postCreateCommand": "pip install --upgrade pip && pip install -r requirements.txt",
+  
+  // Installs useful extensions in your browser editor automatically
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python"
+      ]
+    }
+  },
+
+  // Automatically forwards your API port so you can test it
+  "forwardPorts": [8000]
+}
