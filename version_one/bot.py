@@ -5,8 +5,21 @@ import time
 import threading
 import random
 
+from alpaca.trading.client import TradingClient
+from alpaca.trading.requests import GetOrdersRequest, LimitOrderRequest
+from alpaca.trading.enums import QueryOrderStatus
+from alpaca.data.historical import StockHistoricalDataClient
+from alpaca.data.requests import StockLatestTradeRequest
+from alpaca.trading.requests import MarketOrderRequest
+from alpaca.trading.enums import OrderSide, TimeInForce
+
 DATA_FILE = "equities.json"
 
+key = "PKUSWFOPQXUMGAQQE5VWLL7E3S"
+secret_key = "5rWKrePbaJWLAeph7Rw4p9P9J27572Yy66uDrLoGXYg4"
+BASE_URL = "https://paper-api.alpaca.markets/v2"
+api = TradingClient(key, secret_key, paper=True)
+data_client = StockHistoricalDataClient(key, secret_key)
 
 def fetch_mock_api(symbol):
     return {"price": 100}
@@ -109,6 +122,7 @@ class TradingBOTGUI:
             "position": 0,
             "entry_price": entry_price,
             "levels": level_prices,
+            "drawdown": drawdown,
             "status": "off"
         }
 
@@ -154,6 +168,132 @@ class TradingBOTGUI:
         self.chat_output.config(state=tk.DISABLED)
         self.chat_input.delete(0, tk.END)
 
+    def fetch_alpaca_data(self, symbol):
+        try:
+            request = StockLatestTradeRequest(symbol_or_symbols=symbol)
+            latest_trade = data_client.get_stock_latest_trade(request)
+
+            return {
+                "price": latest_trade[symbol].price
+            }
+        
+        except Exception as e:
+            print(f"Error: {e}")
+            return {"price": -1}
+
+    def check_existing_orders(self, symbol, price):
+        try:
+            request = GetOrdersRequest(
+                status=QueryOrderStatus.OPEN,
+                symbols=[symbol]
+            )
+
+            orders = api.get_orders(filter=request)
+
+            for order in orders:
+                if float(order.limit_price) == price:
+                    return True
+                    # print(order.symbol, order.limit_price)
+
+        except Exception as e:
+            # print(f"Error checking orders: {e}")
+            messagebox.showerror("API Error", "Error Checking Orders {e}")
+            return False
+        
+    def get_max_entry_price(self, symbol):
+        try:
+            request = GetOrdersRequest(
+                status=QueryOrderStatus.CLOSED,
+                limit=50
+            )
+
+            orders = api.get_orders(filter=request)
+
+            prices = [
+                float(order.filled_avg_price)
+                for order in orders
+                if order.filled_avg_price and order.symbol == symbol
+            ]
+
+            return max(prices) if prices else -1
+
+        except Exception as e:
+            messagebox.showerror("API Error", f"Error Fetching Orders {e}")
+            return 0
+
+    def trade_systems(self):
+        for symbol, data in self.equities.items():
+
+            if data['status'] == 'On':
+                position_exists = False
+
+                try:
+                    position = self.api.get_position()
+                    entry_price = self.get_max_entry_price(symbol)
+                    position_exists = True
+
+                except Exception as e:
+                    order = MarketOrderRequest(
+                    symbol=symbol,
+                    qty=1,
+                    side=OrderSide.BUY,
+                    time_in_force=TimeInForce.GTC
+                    )
+
+                    self.api.submit_order(order)
+
+                    messagebox.showinfo("Order Placed", f"Order placed for {symbol}")
+                    time.sleep(2)
+
+                    entry_price = self.get_max_entry_price(symbol)
+                    print(entry_price)
+
+                    level_prices = {
+                        i+1: round(entry_price * (1-data['drawdown']*(i+1)), 2)
+                        for i in range(len(data['levels']))
+                        }
+                    existing_levels = self.equities.get(symbol, {}).get('levels', {})
+                    for level, price in level_prices.items():
+                        if level not in existing_levels and -level not in existing_levels:
+                            existing_levels[level] = price
+
+                    self.equities[symbol]['entry_price'] = entry_price
+                    self.equities[symbol]['levels'] = existing_levels
+                    self.equities[symbol]['position'] = 1
+
+                    for level, price in level_prices.items():
+                        if level in self.equities[symbol]['levels']:
+                            self.place_order(symbol, price, level)
+
+                self.save_equities()
+                self.refresh_table()
+            else:
+                return
+            
+    def place_order(self, symbol, price, level):
+        if (
+            -level in self.equities[symbol]['levels'] 
+            or '-1' in self.equities[symbol]['level'].keys()
+        ):
+            return
+        
+        try:
+            order = LimitOrderRequest(
+                symbol=symbol,
+                qty=1,
+                side=OrderSide.BUY,
+                time_in_force=TimeInForce.GTC,
+                limit_price=price
+            )
+
+            self.equities[symbol]['levels'][-level] = price
+            del self.equities[symbol]['levels'][level]
+            print(f"Placed order for {symbol}@{price}")
+
+        except Exception as e:
+            messagebox.showerror("Order Error", f"Error placing order {e}")
+            # print(f"Error placing order: {e}")
+
     def refresh_table(self):
         for row in self.tree.get_children():
             self.tree.delete(row)
@@ -170,7 +310,7 @@ class TradingBOTGUI:
     def auto_update(self):
         while self.running:
             time.sleep(5)
-            self.update_prices()
+            self.trade_systems()
 
     def save_equities(self):
         with open(DATA_FILE, "w") as f:
